@@ -52,8 +52,8 @@
                                MaxWidth="560"
                                HorizontalAlignment="Left" />
                     <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                        <Button Style="{StaticResource SwitchButton}"
-                                Tag="{Binding IsEnabled}"
+                        <Button x:Name="PowerSwitch"
+                                Style="{StaticResource SwitchButton}"
                                 Command="{Binding ToggleCommand}"
                                 IsEnabled="{Binding CanToggle}"
                                 VerticalAlignment="Center" />

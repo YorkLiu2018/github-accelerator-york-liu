@@ -26,7 +26,8 @@ public sealed class DohIpResolver : IIpResolver
     private readonly HttpClient _http;
     private readonly IAppLogger _logger;
     private readonly IReadOnlyList<DohSource> _sources;
-    private readonly ConcurrentDictionary<string, byte> _failedSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _disabledOptionalSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _loggedRequiredFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _queryLimiter = new(QueryConcurrency);
     private readonly object _optionalCheckLock = new();
     private Task? _optionalCheck;
@@ -45,7 +46,7 @@ public sealed class DohIpResolver : IIpResolver
         var queries = new List<Task<IReadOnlyList<IPAddress>>>();
         foreach (var source in _sources)
         {
-            if (_failedSources.ContainsKey(source.Name))
+            if (source.Optional && _disabledOptionalSources.ContainsKey(source.Name))
             {
                 continue;
             }
@@ -90,7 +91,7 @@ public sealed class DohIpResolver : IIpResolver
     private async Task CheckOptionalSourcesAsync(CancellationToken ct)
     {
         var optionalSources = _sources
-            .Where(source => source.Optional && !_failedSources.ContainsKey(source.Name))
+            .Where(source => source.Optional && !_disabledOptionalSources.ContainsKey(source.Name))
             .ToList();
         if (optionalSources.Count == 0)
         {
@@ -176,5 +177,14 @@ public sealed class DohIpResolver : IIpResolver
         }
     }
 
-    private bool MarkFailed(DohSource source) => _failedSources.TryAdd(source.Name, 0);
+    private bool MarkFailed(DohSource source)
+    {
+        if (source.Optional)
+        {
+            return _disabledOptionalSources.TryAdd(source.Name, 0);
+        }
+
+        // Required sources are retried on the next resolution; log the first failure only.
+        return _loggedRequiredFailures.TryAdd(source.Name, 0);
+    }
 }

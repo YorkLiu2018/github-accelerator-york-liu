@@ -142,6 +142,38 @@ public class DohIpResolverTests
     }
 
     [Fact]
+    public async Task RetriesRequiredSourceAfterATransientFailure()
+    {
+        var calls = 0;
+        var handler = new StubHandler(request =>
+        {
+            if (request.RequestUri!.Host == "s1.test")
+            {
+                calls++;
+                if (calls == 1)
+                {
+                    throw new HttpRequestException("transient");
+                }
+
+                return StubHandler.Json("140.82.112.3");
+            }
+
+            return StubHandler.Json();
+        });
+        var sources = new[] { new DohSource("s1", "https://s1.test/resolve") };
+        var resolver = new DohIpResolver(new HttpClient(handler), NullLogger.Instance, sources);
+        var domain = Domain("20.205.243.166");
+
+        var first = await resolver.ResolveAsync(domain, includeIpv6: false, CancellationToken.None);
+        Assert.DoesNotContain(first, ip => ip.ToString() == "140.82.112.3");
+
+        var second = await resolver.ResolveAsync(domain, includeIpv6: false, CancellationToken.None);
+
+        Assert.Contains(second, ip => ip.ToString() == "140.82.112.3");
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
     public async Task SurvivesASourceThatThrows()
     {
         var handler = new StubHandler(request =>

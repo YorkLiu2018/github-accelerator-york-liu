@@ -161,6 +161,49 @@ public class AcceleratorServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshDoesNotRewriteHostsWhenSelectedIpsAreUnchanged()
+    {
+        var service = CreateService(Github, Api);
+        var enable = await service.EnableAsync(new SyncProgress<AccelerationProgress>(), CancellationToken.None);
+        Assert.True(enable.Succeeded);
+
+        var backupDirectory = Path.Combine(_root, "backups");
+        var before = File.GetLastWriteTimeUtc(_hostsPath);
+        var backupsBefore = Directory.GetFiles(backupDirectory, "hosts-*.bak").Length;
+
+        await Task.Delay(50);
+        var refresh = await service.RefreshAsync(new SyncProgress<AccelerationProgress>(), CancellationToken.None);
+
+        Assert.True(refresh.Succeeded);
+        Assert.Equal(before, File.GetLastWriteTimeUtc(_hostsPath));
+        Assert.Equal(backupsBefore, Directory.GetFiles(backupDirectory, "hosts-*.bak").Length);
+    }
+
+    [Fact]
+    public async Task RefreshKeepsFailedCurrentIpForOneCycleThenReplacesOnSecond()
+    {
+        var service = CreateService(Github);
+        await _hosts.ApplyAsync(
+            new[] { new HostsEntry("github.com", IPAddress.Parse("140.82.112.3")) },
+            CancellationToken.None);
+
+        _resolver.Answers["github.com"] = new[]
+        {
+            IPAddress.Parse("140.82.112.3"),
+            IPAddress.Parse("140.82.112.4"),
+        };
+        _probe.FailedTlsIps.Add(IPAddress.Parse("140.82.112.3"));
+
+        var first = await service.RefreshAsync(new SyncProgress<AccelerationProgress>(), CancellationToken.None);
+        Assert.True(first.Succeeded);
+        Assert.Contains("140.82.112.3 github.com", await File.ReadAllTextAsync(_hostsPath));
+
+        var second = await service.RefreshAsync(new SyncProgress<AccelerationProgress>(), CancellationToken.None);
+        Assert.True(second.Succeeded);
+        Assert.Contains("140.82.112.4 github.com", await File.ReadAllTextAsync(_hostsPath));
+    }
+
+    [Fact]
     public async Task ProgressReportsResolveAndProbeStages()
     {
         var service = CreateService(Github, Api);
@@ -223,14 +266,18 @@ public class AcceleratorServiceTests : IDisposable
 
         public HashSet<string> FailedTls { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        public HashSet<IPAddress> FailedTcpIps { get; } = new();
+
+        public HashSet<IPAddress> FailedTlsIps { get; } = new();
+
         public Task<IpProbeResult> ProbeHttpsAsync(DomainSpec domain, IPAddress ip, CancellationToken ct)
         {
-            if (FailedTcp.Contains(domain.Host))
+            if (FailedTcp.Contains(domain.Host) || FailedTcpIps.Contains(ip))
             {
                 return Task.FromResult(new IpProbeResult(domain.Host, ip, ProbeState.TcpFailed, 0, 0, 0));
             }
 
-            if (FailedTls.Contains(domain.Host))
+            if (FailedTls.Contains(domain.Host) || FailedTlsIps.Contains(ip))
             {
                 return Task.FromResult(new IpProbeResult(domain.Host, ip, ProbeState.TlsFailed, 20, 0, 20));
             }

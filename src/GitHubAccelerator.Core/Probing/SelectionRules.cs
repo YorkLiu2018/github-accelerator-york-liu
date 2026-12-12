@@ -13,8 +13,27 @@ public static class SelectionRules
         DomainSpec domain,
         IReadOnlyList<IpProbeResult> results,
         IReadOnlyDictionary<IPAddress, bool>? port22 = null,
-        IPAddress? currentAddress = null)
+        IPAddress? currentAddress = null,
+        bool forceKeepCurrent = false)
     {
+        if (forceKeepCurrent && currentAddress is not null)
+        {
+            var current = results.FirstOrDefault(result => result.Address.Equals(currentAddress));
+            var successState = domain.Kind == DomainKind.Ssh ? ProbeState.SshBannerOk : ProbeState.Ok;
+            var validCount = results.Count(result => result.State == successState);
+            var state = current?.State
+                ?? (domain.Kind == DomainKind.Ssh ? ProbeState.SshFailed : ProbeState.TcpFailed);
+
+            return new DomainProbeOutcome(
+                domain,
+                state,
+                currentAddress,
+                current?.TotalMs,
+                results.Count,
+                validCount,
+                "保留当前 IP（连续失败 1/2 次）");
+        }
+
         if (domain.Kind == DomainKind.Ssh)
         {
             return SelectSsh(domain, results, currentAddress);

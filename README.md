@@ -10,7 +10,7 @@ Windows 下带 GUI 的 GitHub 访问加速工具：多路 DoH 获取候选 IP，
 
 发布产物：
 
-```
+```text
 dist\GitHubAccelerator.exe
 ```
 
@@ -24,7 +24,7 @@ dist\GitHubAccelerator.exe
 2. 对每个候选做 TCP 443 连接 + TLS 握手，强制校验证书链与域名，只保留真正可用且未被污染的 IP
 3. 每个域名选延迟最低的 1 个地址；IPv6 只有比 IPv4 快 ≥10% 才会胜出
 4. 写入 hosts 托管块，刷新 DNS 缓存，并用 GitHub / API / codeload 做 HTTP 连通性验证
-5. 开启期间每 30 分钟自动复测；只有新 IP 快 ≥20% 或当前 IP 失效时才替换，避免网络抖动导致频繁改写
+5. 开启期间每 30 分钟自动复测；只有新 IP 快 ≥20% 或当前 IP 连续两次验证失败时才替换，IP 无变化时跳过写入，避免网络抖动导致频繁改写
 
 ### 能力边界（请务必了解）
 
@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File scripts/make-icon.ps1
 测试：
 
 ```powershell
-dotnet test tests/GitHubAccelerator.Core.Tests -c Release
+dotnet test GitHubAccelerator.sln -c Release
 ```
 
 ## 常见问题
@@ -126,11 +126,12 @@ dotnet test tests/GitHubAccelerator.Core.Tests -c Release
 
 ## 项目结构
 
-```
+```text
 src/GitHubAccelerator.Core/   核心：域名目录、DoH、探测、优选、hosts、验证
 src/GitHubAccelerator.App/    WPF 界面、托盘、单实例、UAC 清单
 src/GitHubAccelerator.Cli/    诊断命令行
-tests/GitHubAccelerator.Core.Tests/  xUnit 单元测试
+tests/GitHubAccelerator.Core.Tests/  xUnit 核心单元测试
+tests/GitHubAccelerator.App.Tests/   ViewModel 与开关视觉回归测试（STA/WPF）
 docs/superpowers/             设计文档与实现计划
 scripts/                      构建与图标脚本
 ```

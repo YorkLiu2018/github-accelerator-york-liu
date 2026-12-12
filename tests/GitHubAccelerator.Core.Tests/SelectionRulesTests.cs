@@ -162,6 +162,24 @@ public class SelectionRulesTests
     }
 
     [Fact]
+    public void ForceKeepCurrentReturnsTheFailedCurrentAddressWithWarning()
+    {
+        var current = new IpProbeResult("github.com", IPAddress.Parse("140.82.112.3"), ProbeState.TlsFailed, 20, 0, 20);
+        var candidate = Ok("140.82.112.4", tcp: 20, tls: 30);
+
+        var outcome = SelectionRules.Select(
+            Github,
+            new[] { current, candidate },
+            port22: null,
+            currentAddress: current.Address,
+            forceKeepCurrent: true);
+
+        Assert.Equal("140.82.112.3", outcome.SelectedAddress!.ToString());
+        Assert.Equal(ProbeState.TlsFailed, outcome.State);
+        Assert.Contains("保留当前", outcome.Message);
+    }
+
+    [Fact]
     public void HysteresisReplacesCurrentIpWhenItIsNoLongerValid()
     {
         var current = new IpProbeResult("github.com", IPAddress.Parse("140.82.112.3"), ProbeState.TlsFailed, 20, 0, 20);

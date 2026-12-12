@@ -293,10 +293,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             _logger.Error($"开启加速失败: {ex.Message}");
-            StatusText = "开启失败";
-            StatusBadgeText = "未开启";
+            ReconcileEnabledState();
+            StatusText = IsEnabled ? "加速已开启（操作异常）" : "开启失败";
+            StatusBadgeText = IsEnabled ? "已开启" : "未开启";
             StatusDetail = ex.Message;
-            BusyText = IdleHint;
+            BusyText = IsEnabled ? EnabledHint : IdleHint;
         }
         finally
         {
@@ -319,7 +320,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             var ok = await _service.DisableAsync(CancellationToken.None);
             if (ok)
             {
-                IsEnabled = false;
+                ReconcileEnabledState();
                 _lastUpdated = null;
                 OnPropertyChanged(nameof(LastUpdatedText));
                 ResetDomainsToIdle();
@@ -340,8 +341,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             _logger.Error($"关闭加速失败: {ex.Message}");
+            ReconcileEnabledState();
             StatusText = "关闭失败";
+            StatusBadgeText = IsEnabled ? "已开启" : "未开启";
             StatusDetail = ex.Message;
+            BusyText = IsEnabled ? EnabledHint : IdleHint;
         }
         finally
         {
@@ -374,9 +378,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             _logger.Error($"刷新失败: {ex.Message}");
+            ReconcileEnabledState();
             StatusText = "刷新失败";
             StatusDetail = "已保留现有 hosts 配置";
-            BusyText = EnabledHint;
+            BusyText = IsEnabled ? EnabledHint : IdleHint;
         }
         finally
         {
@@ -392,19 +397,50 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (!IsEnabled)
+        var hadManagedBlock = _hosts.IsManagedBlockPresent();
+        IsBusy = true;
+        BusyText = "正在还原 hosts…";
+        try
         {
-            AddLog("当前未开启加速，无需还原");
-            return;
-        }
+            var ok = await _service.DisableAsync(CancellationToken.None);
+            ReconcileEnabledState();
 
-        await DisableCoreAsync("已还原 hosts");
+            if (ok)
+            {
+                _lastUpdated = null;
+                OnPropertyChanged(nameof(LastUpdatedText));
+                ResetDomainsToIdle();
+                StatusText = "未开启";
+                StatusBadgeText = "未开启";
+                StatusDetail = hadManagedBlock ? "已还原 hosts，加速已关闭" : "hosts 已是原始状态，无需还原";
+                BusyText = IdleHint;
+                AddLog(hadManagedBlock ? "已还原 hosts" : "hosts 已是原始状态");
+            }
+            else
+            {
+                StatusText = "还原失败";
+                StatusBadgeText = IsEnabled ? "已开启" : "未开启";
+                StatusDetail = "未能还原 hosts，请确认以管理员身份运行且 hosts 未被占用";
+                BusyText = IsEnabled ? EnabledHint : IdleHint;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Error($"还原 hosts 失败: {ex.Message}");
+            ReconcileEnabledState();
+            StatusText = "还原失败";
+            StatusBadgeText = IsEnabled ? "已开启" : "未开启";
+            StatusDetail = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+            UpdateTimer();
+        }
     }
 
     private void ApplyResult(AccelerationResult result, bool enableMode)
     {
-        UpdateDomains(result.Outcomes);
-
         var accelerated = result.Outcomes.Count(outcome => outcome.IsAccelerated);
         var blocked = result.Outcomes.Count - accelerated;
         var averageLatency = result.Outcomes
@@ -415,6 +451,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         if (result.Succeeded)
         {
+            UpdateDomains(result.Outcomes);
             IsEnabled = true;
             _lastUpdated = DateTime.Now;
             OnPropertyChanged(nameof(LastUpdatedText));
@@ -431,11 +468,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (enableMode)
             {
-                IsEnabled = false;
-                StatusBadgeText = "未开启";
+                ResetDomainsToIdle();
             }
 
-            StatusText = enableMode ? "开启失败" : "刷新失败（已保留原配置）";
+            ReconcileEnabledState();
+            StatusBadgeText = IsEnabled ? "已开启" : "未开启";
+            StatusText = IsEnabled
+                ? "加速已开启（操作异常）"
+                : enableMode ? "开启失败" : "刷新失败（已保留原配置）";
             StatusDetail = result.Error ?? "未知错误";
             BusyText = IsEnabled ? EnabledHint : IdleHint;
             AddLog($"操作失败：{result.Error}");
@@ -512,14 +552,30 @@ public sealed class MainViewModel : INotifyPropertyChanged
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is not null && !dispatcher.CheckAccess())
         {
-            dispatcher.BeginInvoke(() => AddLog(message));
-            return;
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+            {
+                // Teardown/test: fall through and append inline rather than posting to a dead dispatcher.
+            }
+            else
+            {
+                dispatcher.BeginInvoke(() => AddLog(message));
+                return;
+            }
         }
 
         LogLines.Add(message);
         while (LogLines.Count > 200)
         {
             LogLines.RemoveAt(0);
+        }
+    }
+
+    private void ReconcileEnabledState()
+    {
+        var present = _hosts.IsManagedBlockPresent();
+        if (IsEnabled != present)
+        {
+            IsEnabled = present;
         }
     }
 

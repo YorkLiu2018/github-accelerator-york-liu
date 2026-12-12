@@ -36,6 +36,8 @@ public sealed class AsyncRelayCommand : ICommand
 
     public event EventHandler? CanExecuteChanged;
 
+    public Task? ExecutionTask { get; private set; }
+
     public bool CanExecute(object? parameter) => !_running && (_canExecute?.Invoke() ?? true);
 
     public async void Execute(object? parameter)
@@ -47,9 +49,11 @@ public sealed class AsyncRelayCommand : ICommand
 
         _running = true;
         RaiseCanExecuteChanged();
+        var task = _execute();
+        ExecutionTask = task;
         try
         {
-            await _execute();
+            await task;
         }
         finally
         {

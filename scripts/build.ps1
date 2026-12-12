@@ -31,7 +31,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
     Write-Host "==> test"
-    & $dotnet test tests/GitHubAccelerator.Core.Tests -c Release --no-build
+    & $dotnet test GitHubAccelerator.sln -c Release --no-build
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
     Write-Host "==> publish"

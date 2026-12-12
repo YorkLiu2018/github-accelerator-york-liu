@@ -24,6 +24,8 @@ public sealed class AcceleratorService
     private readonly IAppLogger _logger;
     private readonly AppConfig _config;
     private readonly IReadOnlyList<DomainSpec> _domains;
+    private readonly ConcurrentDictionary<string, int> _consecutiveCurrentFailures =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public AcceleratorService(
         IIpResolver resolver,
@@ -63,14 +65,26 @@ public sealed class AcceleratorService
         IProgress<AccelerationProgress>? progress,
         CancellationToken ct)
     {
-        var current = _hosts.ReadManagedEntries()
-            .ToDictionary(entry => entry.Host, entry => entry.Address, StringComparer.OrdinalIgnoreCase);
+        var currentEntries = _hosts.ReadManagedEntries();
+        var current = new Dictionary<string, IPAddress>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in currentEntries)
+        {
+            current[entry.Host] = entry.Address;
+        }
 
         var outcomes = await ProbeAllAsync(progress, ct, current).ConfigureAwait(false);
         var entries = HostsUpdatePlanner.Plan(_domains, outcomes, current);
         if (entries.Count == 0)
         {
             return new AccelerationResult(false, false, outcomes, null, "没有可用候选且无现有配置，未修改 hosts。");
+        }
+
+        if (SameEntries(entries, currentEntries))
+        {
+            _logger.Info("候选 IP 无变化，跳过 hosts 写入");
+            progress?.Report(new AccelerationProgress(1, 1, "验证"));
+            var verification = await VerifySafelyAsync(ct).ConfigureAwait(false);
+            return BuildResult(true, outcomes, verification, null);
         }
 
         return await WriteAndVerifyAsync(outcomes, entries, progress, ct).ConfigureAwait(false);
@@ -109,6 +123,27 @@ public sealed class AcceleratorService
         }).ToList();
 
         await Task.WhenAll(resolveTasks).ConfigureAwait(false);
+
+        if (current is not null)
+        {
+            foreach (var domain in _domains)
+            {
+                if (!current.TryGetValue(domain.Host, out var currentIp))
+                {
+                    continue;
+                }
+
+                var domainCandidates = candidates.TryGetValue(domain.Host, out var existing)
+                    ? existing.ToList()
+                    : new List<IPAddress>();
+                if (!domainCandidates.Contains(currentIp))
+                {
+                    domainCandidates.Add(currentIp);
+                }
+
+                candidates[domain.Host] = domainCandidates;
+            }
+        }
 
         var probeJobs = new List<(DomainSpec Domain, IPAddress Ip)>();
         foreach (var domain in _domains)
@@ -174,7 +209,37 @@ public sealed class AcceleratorService
                 currentAddress = existing;
             }
 
-            outcomes.Add(SelectionRules.Select(domain, domainResults, port22, currentAddress));
+            var forceKeepCurrent = false;
+            if (currentAddress is not null)
+            {
+                var currentResult = domainResults.FirstOrDefault(result => result.Address.Equals(currentAddress));
+                var currentOk = domain.Kind == DomainKind.Ssh
+                    ? currentResult?.State == ProbeState.SshBannerOk
+                    : currentResult?.State == ProbeState.Ok;
+
+                if (currentOk)
+                {
+                    _consecutiveCurrentFailures[domain.Host] = 0;
+                }
+                else
+                {
+                    var failures = _consecutiveCurrentFailures.AddOrUpdate(
+                        domain.Host,
+                        addValue: 1,
+                        updateValueFactory: (_, value) => value + 1);
+                    forceKeepCurrent = failures < 2;
+                }
+            }
+
+            var outcome = SelectionRules.Select(domain, domainResults, port22, currentAddress, forceKeepCurrent);
+            if (currentAddress is not null
+                && outcome.SelectedAddress is not null
+                && !outcome.SelectedAddress.Equals(currentAddress))
+            {
+                _consecutiveCurrentFailures[domain.Host] = 0;
+            }
+
+            outcomes.Add(outcome);
         }
 
         return outcomes;
@@ -194,20 +259,67 @@ public sealed class AcceleratorService
         }
 
         progress?.Report(new AccelerationProgress(1, 1, "刷新 DNS"));
-        var flushed = await _flush.FlushAsync(ct).ConfigureAwait(false);
-        if (!flushed)
+        try
         {
-            _logger.Warn("DNS 缓存刷新失败，但 hosts 已更新");
+            if (!await _flush.FlushAsync(ct).ConfigureAwait(false))
+            {
+                _logger.Warn("DNS 缓存刷新失败，但 hosts 已更新");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn($"刷新 DNS 缓存异常（hosts 已更新）: {ex.Message}");
         }
 
         progress?.Report(new AccelerationProgress(1, 1, "验证"));
-        var verification = await _verifier.VerifyAsync(ct).ConfigureAwait(false);
-        foreach (var check in verification.Where(check => !check.Success))
+        var verification = await VerifySafelyAsync(ct).ConfigureAwait(false);
+        return BuildResult(true, outcomes, verification, null);
+    }
+
+    private static bool SameEntries(
+        IReadOnlyList<HostsEntry> entries,
+        IReadOnlyList<HostsEntry> currentEntries)
+    {
+        if (entries.Count != currentEntries.Count)
         {
-            _logger.Warn($"验证失败 {check.Url}: {check.Error ?? check.StatusCode?.ToString() ?? "未知原因"}");
+            return false;
         }
 
-        return BuildResult(true, outcomes, verification, null);
+        var current = new Dictionary<string, IPAddress>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in currentEntries)
+        {
+            current[entry.Host] = entry.Address;
+        }
+
+        return current.Count == entries.Count
+            && entries.All(entry => current.TryGetValue(entry.Host, out var address) && address.Equals(entry.Address));
+    }
+
+    private async Task<IReadOnlyList<VerifyCheck>?> VerifySafelyAsync(CancellationToken ct)
+    {
+        try
+        {
+            var verification = await _verifier.VerifyAsync(ct).ConfigureAwait(false);
+            foreach (var check in verification.Where(check => !check.Success))
+            {
+                _logger.Warn($"验证失败 {check.Url}: {check.Error ?? check.StatusCode?.ToString() ?? "未知原因"}");
+            }
+
+            return verification;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn($"连通性验证异常（hosts 已更新）: {ex.Message}");
+            return null;
+        }
     }
 
     private static AccelerationResult BuildResult(
