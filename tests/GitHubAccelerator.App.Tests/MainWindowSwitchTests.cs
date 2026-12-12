@@ -2,7 +2,6 @@ using System.Net;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Threading;
 using GitHubAccelerator.Core.Hosts;
 using GitHubAccelerator.Core.Models;
 
@@ -31,11 +30,6 @@ public class MainWindowSwitchTests
             try
             {
                 window.Show();
-                var frame = new DispatcherFrame();
-                window.Dispatcher.BeginInvoke(
-                    DispatcherPriority.ContextIdle,
-                    new Action(() => frame.Continue = false));
-                Dispatcher.PushFrame(frame);
                 window.UpdateLayout();
 
                 var button = Assert.IsType<Button>(window.FindName("PowerSwitch"));

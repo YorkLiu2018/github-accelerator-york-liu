@@ -37,7 +37,14 @@ try {
     Write-Host "==> publish"
     $dist = Join-Path $root "dist"
     if (Test-Path $dist) {
-        Remove-Item -Recurse -Force $dist
+        Get-ChildItem -LiteralPath $dist -Force | ForEach-Object {
+            try {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+            }
+            catch {
+                Write-Warning "无法删除 $($_.Name)（可能正在运行），已跳过。"
+            }
+        }
     }
 
     & $dotnet publish src/GitHubAccelerator.App/GitHubAccelerator.App.csproj `
