@@ -1,5 +1,7 @@
 # GitHub 加速器（GitHubAccelerator）
 
+> 开发者：刘昌元
+
 Windows 下带 GUI 的 GitHub 访问加速工具：多路 DoH 获取候选 IP，实测 TCP/TLS 延迟与证书后，把当前网络最快的官方 IP 写入系统 hosts，点击即可开启或关闭。
 
 - 对所有程序生效：浏览器、`git clone https://...`、VS Code、下载器等，无需逐个配置代理

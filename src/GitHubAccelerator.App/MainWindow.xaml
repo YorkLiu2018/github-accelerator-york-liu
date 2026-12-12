@@ -1,7 +1,7 @@
 ﻿<Window x:Class="GitHubAccelerator.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="GitHub 加速器"
+        Title="GitHub 加速器 · 开发者 刘昌元"
         Icon="assets/app.ico"
         Width="860"
         Height="720"
@@ -33,7 +33,17 @@
                     <TextBlock Text="智能优选 IP · 写入 hosts · 一键开关" Style="{StaticResource CaptionText}" />
                 </StackPanel>
             </StackPanel>
-            <TextBlock Text="需要管理员权限" Style="{StaticResource CaptionText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                <TextBlock Text="开发者：刘昌元"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="{StaticResource Accent}"
+                           HorizontalAlignment="Right" />
+                <TextBlock Text="需要管理员权限"
+                           Style="{StaticResource CaptionText}"
+                           HorizontalAlignment="Right"
+                           Margin="0,2,0,0" />
+            </StackPanel>
         </Grid>
 
         <!-- Hero -->
@@ -186,7 +196,7 @@
         </Expander>
 
         <TextBlock Grid.Row="6"
-                   Text="GitHub 加速器 v1.0 · 加速状态以 hosts 为准 · 关闭加速会还原系统 hosts"
+                   Text="GitHub 加速器 v1.0 · 开发者 刘昌元 · 加速状态以 hosts 为准 · 关闭加速会还原系统 hosts"
                    Style="{StaticResource CaptionText}"
                    Margin="0,12,0,0"
                    HorizontalAlignment="Center" />
