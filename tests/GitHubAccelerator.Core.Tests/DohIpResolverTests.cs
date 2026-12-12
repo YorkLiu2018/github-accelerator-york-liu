@@ -79,6 +79,69 @@ public class DohIpResolverTests
     }
 
     [Fact]
+    public async Task LimitsConcurrencyOfDohRequests()
+    {
+        var current = 0;
+        var maximum = 0;
+        var gate = new object();
+        var handler = new AsyncStubHandler(async (_, ct) =>
+        {
+            lock (gate)
+            {
+                current++;
+                maximum = Math.Max(maximum, current);
+            }
+
+            try
+            {
+                await Task.Delay(20, ct);
+                return StubHandler.Json("140.82.112.3");
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    current--;
+                }
+            }
+        });
+        var http = new HttpClient(handler);
+        var resolver = new DohIpResolver(http, NullLogger.Instance, Sources);
+
+        var tasks = Enumerable.Range(0, 10)
+            .Select(_ => resolver.ResolveAsync(Domain(), includeIpv6: false, CancellationToken.None));
+        await Task.WhenAll(tasks);
+
+        Assert.InRange(maximum, 1, 8);
+    }
+
+    [Fact]
+    public async Task ChecksOptionalSourcesOnceAndSkipsThemWhenUnavailable()
+    {
+        var handler = new StubHandler(request =>
+        {
+            if (request.RequestUri!.Host == "opt1.test")
+            {
+                throw new HttpRequestException("blocked");
+            }
+
+            return StubHandler.Json("140.82.112.3");
+        });
+        var sources = new[]
+        {
+            new DohSource("s1", "https://s1.test/resolve"),
+            new DohSource("opt1", "https://opt1.test/resolve", Optional: true),
+        };
+        var http = new HttpClient(handler);
+        var resolver = new DohIpResolver(http, NullLogger.Instance, sources);
+
+        await resolver.ResolveAsync(Domain(), includeIpv6: false, CancellationToken.None);
+        await resolver.ResolveAsync(Domain(), includeIpv6: false, CancellationToken.None);
+
+        Assert.Equal(1, handler.Requests.Count(uri => uri.Host == "opt1.test"));
+    }
+
+    [Fact]
     public async Task SurvivesASourceThatThrows()
     {
         var handler = new StubHandler(request =>
@@ -127,5 +190,16 @@ public class DohIpResolverTests
                 Content = new StringContent(json, System.Text.Encoding.UTF8, "application/dns-json"),
             };
         }
+    }
+
+    private sealed class AsyncStubHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+        public AsyncStubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) =>
+            _responder = responder;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            _responder(request, cancellationToken);
     }
 }

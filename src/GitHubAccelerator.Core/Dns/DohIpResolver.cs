@@ -11,6 +11,7 @@ public sealed class DohIpResolver : IIpResolver
 {
     private const int MaxIpv4 = 8;
     private const int MaxIpv6 = 4;
+    private const int QueryConcurrency = 8;
     private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(3);
 
     public static IReadOnlyList<DohSource> DefaultSources { get; } = new[]
@@ -18,14 +19,17 @@ public sealed class DohIpResolver : IIpResolver
         new DohSource("alidns", "https://dns.alidns.com/resolve"),
         new DohSource("dnspod", "https://doh.pub/dns-query"),
         new DohSource("360", "https://doh.360.cn/query"),
-        new DohSource("cloudflare", "https://cloudflare-dns.com/dns-query"),
-        new DohSource("google", "https://dns.google/resolve"),
+        new DohSource("cloudflare", "https://cloudflare-dns.com/dns-query", Optional: true),
+        new DohSource("google", "https://dns.google/resolve", Optional: true),
     };
 
     private readonly HttpClient _http;
     private readonly IAppLogger _logger;
     private readonly IReadOnlyList<DohSource> _sources;
     private readonly ConcurrentDictionary<string, byte> _failedSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _queryLimiter = new(QueryConcurrency);
+    private readonly object _optionalCheckLock = new();
+    private Task? _optionalCheck;
 
     public DohIpResolver(HttpClient http, IAppLogger logger, IReadOnlyList<DohSource>? sources = null)
     {
@@ -36,6 +40,8 @@ public sealed class DohIpResolver : IIpResolver
 
     public async Task<IReadOnlyList<IPAddress>> ResolveAsync(DomainSpec domain, bool includeIpv6, CancellationToken ct)
     {
+        await EnsureOptionalSourcesCheckedAsync(ct).ConfigureAwait(false);
+
         var queries = new List<Task<IReadOnlyList<IPAddress>>>();
         foreach (var source in _sources)
         {
@@ -73,52 +79,102 @@ public sealed class DohIpResolver : IIpResolver
         return ipv4.Concat(ipv6).ToList();
     }
 
+    private Task EnsureOptionalSourcesCheckedAsync(CancellationToken ct)
+    {
+        lock (_optionalCheckLock)
+        {
+            return _optionalCheck ??= CheckOptionalSourcesAsync(ct);
+        }
+    }
+
+    private async Task CheckOptionalSourcesAsync(CancellationToken ct)
+    {
+        var optionalSources = _sources
+            .Where(source => source.Optional && !_failedSources.ContainsKey(source.Name))
+            .ToList();
+        if (optionalSources.Count == 0)
+        {
+            return;
+        }
+
+        var checks = optionalSources.Select(async source =>
+        {
+            var addresses = await QuerySourceAsync(source, "example.com", "A", ct, logFailure: false)
+                .ConfigureAwait(false);
+            if (addresses.Count == 0)
+            {
+                MarkFailed(source);
+            }
+        });
+
+        await Task.WhenAll(checks).ConfigureAwait(false);
+    }
+
     private async Task<IReadOnlyList<IPAddress>> QuerySourceAsync(
         DohSource source,
         string host,
         string type,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool logFailure = true)
     {
+        await _queryLimiter.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var url = $"{source.BaseUrl}?name={Uri.EscapeDataString(host)}&type={type}";
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.Accept.ParseAdd("application/dns-json");
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(QueryTimeout);
-
-            using var response = await _http
-                .SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token)
-                .ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
+            try
             {
-                MarkFailed(source);
+                var url = $"{source.BaseUrl}?name={Uri.EscapeDataString(host)}&type={type}";
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Accept.ParseAdd("application/dns-json");
+
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(QueryTimeout);
+
+                using var response = await _http
+                    .SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token)
+                    .ConfigureAwait(false);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    MarkFailed(source);
+                    return Array.Empty<IPAddress>();
+                }
+
+                var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                return DohJsonParser.Parse(json, host);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (MarkFailed(source) && logFailure)
+                {
+                    _logger.Warn($"DoH {source.Name} 查询超时");
+                }
+
                 return Array.Empty<IPAddress>();
             }
+            catch (HttpRequestException ex)
+            {
+                if (MarkFailed(source) && logFailure)
+                {
+                    _logger.Warn($"DoH {source.Name} 查询失败: {ex.Message}");
+                }
 
-            var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            return DohJsonParser.Parse(json, host);
+                return Array.Empty<IPAddress>();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (MarkFailed(source) && logFailure)
+                {
+                    _logger.Warn($"DoH {source.Name} 异常: {ex.Message}");
+                }
+
+                return Array.Empty<IPAddress>();
+            }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        finally
         {
-            MarkFailed(source);
-            return Array.Empty<IPAddress>();
-        }
-        catch (HttpRequestException ex)
-        {
-            MarkFailed(source);
-            _logger.Warn($"DoH {source.Name} 查询失败: {ex.Message}");
-            return Array.Empty<IPAddress>();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            MarkFailed(source);
-            _logger.Warn($"DoH {source.Name} 异常: {ex.Message}");
-            return Array.Empty<IPAddress>();
+            _queryLimiter.Release();
         }
     }
 
-    private void MarkFailed(DohSource source) => _failedSources.TryAdd(source.Name, 0);
+    private bool MarkFailed(DohSource source) => _failedSources.TryAdd(source.Name, 0);
 }
